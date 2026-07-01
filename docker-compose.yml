@@ -1,0 +1,27 @@
+services:
+  database:
+    image: mariadb:10.11
+    container_name: medpanel_db
+    restart: unless-stopped
+    ports:
+      - "3306:3306"
+    environment:
+      MARIADB_ROOT_PASSWORD: root_password
+      MARIADB_DATABASE: medpanel
+      MARIADB_USER: medpanel_user
+      MARIADB_PASSWORD: medpanel_password
+    volumes:
+      - db_data:/var/lib/mysql
+
+  cache:
+    image: redis:7-alpine
+    container_name: medpanel_cache
+    restart: unless-stopped
+    ports:
+      - "6379:6379"
+    volumes:
+      - cache_data:/data
+
+volumes:
+  db_data:
+  cache_data:

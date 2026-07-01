@@ -1,0 +1,219 @@
+syntax = "proto3";
+
+package agent;
+
+option go_package = "agent/proto;proto";
+
+// ServerAgentService defines commands that the Central Panel calls on the Agent.
+service ServerAgentService {
+  // Power Controls
+  rpc Reboot(RebootRequest) returns (PowerResponse);
+  rpc Shutdown(ShutdownRequest) returns (PowerResponse);
+
+  // System Information & Realtime Metrics
+  rpc GetSystemStats(StatsRequest) returns (StatsResponse);
+  rpc StreamSystemStats(StatsStreamRequest) returns (stream StatsResponse);
+
+  // Website Provisioning (Nginx & PHP-FPM Pools)
+  rpc CreateWebsite(CreateWebsiteRequest) returns (WebsiteResponse);
+  rpc DeleteWebsite(DeleteWebsiteRequest) returns (WebsiteResponse);
+  rpc UpdatePhpVersion(UpdatePhpVersionRequest) returns (WebsiteResponse);
+  rpc GetWebsiteLogs(LogRequest) returns (stream LogLine);
+
+  // Database Management
+  rpc CreateDatabase(CreateDatabaseRequest) returns (DatabaseResponse);
+  rpc DeleteDatabase(DeleteDatabaseRequest) returns (DatabaseResponse);
+
+  // Firewall Management (UFW wrapper)
+  rpc ConfigureFirewall(FirewallRequest) returns (FirewallResponse);
+
+  // Interactive Web SSH (PTY Proxy)
+  rpc StartTerminalSession(stream TerminalInput) returns (stream TerminalOutput);
+
+  // File Manager (Server-Proxied File Operations)
+  rpc ListDirectory(ListDirectoryRequest) returns (ListDirectoryResponse);
+  rpc ReadFile(ReadFileRequest) returns (ReadFileResponse);
+  rpc WriteFile(WriteFileRequest) returns (WriteFileResponse);
+  rpc DeletePath(DeletePathRequest) returns (FileActionResponse);
+  rpc ChangePermissions(ChangePermissionsRequest) returns (FileActionResponse);
+  rpc ArchivePaths(ArchivePathsRequest) returns (FileActionResponse);
+  rpc UploadFile(stream UploadChunk) returns (FileActionResponse);
+  rpc DownloadFile(DownloadFileRequest) returns (stream DownloadChunk);
+}
+
+// Power requests
+message RebootRequest {
+  string delay = 1; // e.g. "now" or "1m"
+}
+
+message ShutdownRequest {
+  string delay = 1;
+}
+
+message PowerResponse {
+  bool success = 1;
+  string message = 2;
+}
+
+// Metrics / Monitoring
+message StatsRequest {}
+
+message StatsStreamRequest {
+  int32 interval_seconds = 1;
+}
+
+message StatsResponse {
+  double cpu_usage = 1;
+  double ram_usage = 2;
+  double disk_usage = 3;
+  uint64 bytes_received = 4;
+  uint64 bytes_sent = 5;
+  int64 uptime = 6;
+}
+
+// Websites
+message CreateWebsiteRequest {
+  string domain = 1;
+  repeated string aliases = 2;
+  string php_version = 3;
+  bool enable_ssl = 4;
+}
+
+message DeleteWebsiteRequest {
+  string domain = 1;
+}
+
+message UpdatePhpVersionRequest {
+  string domain = 1;
+  string php_version = 2;
+}
+
+message WebsiteResponse {
+  bool success = 1;
+  string message = 2;
+  string config_path = 3;
+}
+
+message LogRequest {
+  string domain = 1;
+  string log_type = 2; // "access" or "error"
+  int32 tail_lines = 3;
+}
+
+message LogLine {
+  string content = 1;
+}
+
+// Databases
+message CreateDatabaseRequest {
+  string db_name = 1;
+  string db_user = 2;
+  string db_password = 3;
+}
+
+message DeleteDatabaseRequest {
+  string db_name = 1;
+}
+
+message DatabaseResponse {
+  bool success = 1;
+  string message = 2;
+}
+
+// Firewall rules
+message FirewallRequest {
+  string action = 1; // "allow" or "deny"
+  string port = 2;   // e.g. "80", "443", "3306"
+  string protocol = 3; // "tcp" or "udp"
+}
+
+message FirewallResponse {
+  bool success = 1;
+  string message = 2;
+}
+
+// Interactive terminal protocol
+message TerminalInput {
+  bytes data = 1;      // Raw keystrokes or terminal resizing signals
+  int32 cols = 2;
+  int32 rows = 3;
+}
+
+message TerminalOutput {
+  bytes data = 1;      // Raw stdout/stderr stream from command PTY
+}
+
+// File Manager Messages
+message ListDirectoryRequest {
+  string path = 1;
+}
+
+message FileEntry {
+  string name = 1;
+  bool is_dir = 2;
+  int64 size = 3;
+  uint32 mode = 4;
+  int64 mod_time = 5;
+}
+
+message ListDirectoryResponse {
+  bool success = 1;
+  string message = 2;
+  repeated FileEntry entries = 3;
+}
+
+message ReadFileRequest {
+  string path = 1;
+}
+
+message ReadFileResponse {
+  bool success = 1;
+  string message = 2;
+  bytes content = 3;
+}
+
+message WriteFileRequest {
+  string path = 1;
+  bytes content = 2;
+}
+
+message WriteFileResponse {
+  bool success = 1;
+  string message = 2;
+}
+
+message DeletePathRequest {
+  string path = 1;
+}
+
+message ChangePermissionsRequest {
+  string path = 1;
+  uint32 mode = 2;
+  string owner = 3;
+  string group = 4;
+}
+
+message ArchivePathsRequest {
+  string action = 1; // "compress" or "extract"
+  string target_zip = 2;
+  string source_dir = 3;
+  repeated string files = 4;
+}
+
+message FileActionResponse {
+  bool success = 1;
+  string message = 2;
+}
+
+message UploadChunk {
+  string destination_path = 1; // Sent in first chunk
+  bytes data = 2;
+}
+
+message DownloadFileRequest {
+  string path = 1;
+}
+
+message DownloadChunk {
+  bytes data = 1;
+}

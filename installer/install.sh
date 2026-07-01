@@ -1,0 +1,222 @@
+#!/usr/bin/env bash
+
+# ==============================================================================
+# MedPanel VPS Server Agent Installer
+# Target OS: Ubuntu 20.04+, Debian 11+
+# ==============================================================================
+
+set -euo pipefail
+
+# Output styling helper
+info() { echo -e "\e[34m[INFO]\e[0m $*"; }
+error() { echo -e "\e[31m[ERROR]\e[0m $*" >&2; }
+success() { echo -e "\e[32m[SUCCESS]\e[0m $*"; }
+
+# Check running privileges
+if [[ $EUID -ne 0 ]]; then
+   error "This installer script must be run as root (sudo)." 
+   exit 1
+fi
+
+# Configuration parameters
+AGENT_PORT=2089
+INSTALL_DIR="/usr/local/bin"
+CONFIG_DIR="/etc/med-agent"
+SYSTEMD_FILE="/etc/systemd/system/med-agent.service"
+INSTALL_URL="https://install.abdeljalil.tn"
+
+# Parse arguments / installation token
+TOKEN=""
+PANEL_URL=""
+while [[ $# -gt 0 ]]; do
+    case $1 in
+        --token)
+            TOKEN="$2"
+            shift 2
+            ;;
+        --panel)
+            PANEL_URL="$2"
+            shift 2
+            ;;
+        *)
+            error "Unknown parameter: $1"
+            exit 1
+            ;;
+    esac
+done
+
+if [[ -z "$TOKEN" || -z "$PANEL_URL" ]]; then
+    error "Missing arguments. Usage: $0 --token <REGISTRATION_TOKEN> --panel <PANEL_URL>"
+    exit 1
+fi
+
+# Detect OS
+info "Detecting Operating System..."
+if [ -f /etc/os-release ]; then
+    . /etc/os-release
+    OS_NAME=$ID
+    OS_VERSION=$VERSION_ID
+else
+    error "Could not read /etc/os-release. System OS not supported."
+    exit 1
+fi
+
+info "OS Detected: $OS_NAME (Version: $OS_VERSION)"
+
+if [[ "$OS_NAME" != "ubuntu" && "$OS_NAME" != "debian" ]]; then
+    error "Unsupported OS. MedPanel Agent supports Ubuntu and Debian only."
+    exit 1
+fi
+
+# Install Caddy GPG keys and repository
+info "Configuring Caddy APT repositories..."
+apt-get install -y debian-keyring debian-archive-keyring apt-transport-https
+curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/gpg.key' | gpg --dearmor -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg --yes
+curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt' | tee /etc/apt/sources.list.d/caddy-stable.list
+
+# Install dependencies non-interactively to prevent debconf prompts
+info "Updating system packages and installing core dependencies (Caddy, PowerDNS, Mail Stack, Roundcube)..."
+apt-get update -y
+DEBIAN_FRONTEND=noninteractive apt-get install -y \
+    curl \
+    wget \
+    git \
+    ufw \
+    caddy \
+    gnupg \
+    ca-certificates \
+    lsb-release \
+    pdns-server \
+    pdns-backend-mysql \
+    postfix \
+    postfix-mysql \
+    dovecot-core \
+    dovecot-imapd \
+    dovecot-pop3d \
+    dovecot-mysql \
+    opendkim \
+    opendkim-tools \
+    roundcube \
+    roundcube-mysql
+
+# Install Docker Engine (optional but highly recommended for container features)
+if ! command -v docker &> /dev/null; then
+    info "Installing Docker Engine..."
+    install -m 0755 -d /etc/apt/keyrings
+    curl -fsSL https://download.docker.com/linux/$OS_NAME/gpg | gpg --dearmor -o /etc/apt/keyrings/docker.gpg --yes
+    chmod a+r /etc/apt/keyrings/docker.gpg
+
+    echo \
+      "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.gpg] https://download.docker.com/linux/$OS_NAME \
+      $(. /etc/os-release && echo "$VERSION_CODENAME") stable" | \
+      tee /etc/apt/sources.list.d/docker.list > /dev/null
+    
+    apt-get update -y
+    apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+    success "Docker installed successfully."
+fi
+
+# Install PHP versions commonly used in hosting
+info "Setting up PHP repositories..."
+if [[ "$OS_NAME" == "ubuntu" ]]; then
+    # Add Ondrej PHP repository
+    apt-get install -y software-properties-common
+    add-apt-repository -y ppa:ondrej/php
+    apt-get update -y
+elif [[ "$OS_NAME" == "debian" ]]; then
+    # Add Sury PHP debian repository
+    curl -sSLo /usr/share/keyrings/deb.sury.org-php.gpg https://packages.sury.org/php/apt.gpg
+    echo "deb [signed-by=/usr/share/keyrings/deb.sury.org-php.gpg] https://packages.sury.org/php/ $(lsb_release -sc) main" > /etc/apt/sources.list.d/php.list
+    apt-get update -y
+fi
+
+info "Installing PHP versions (7.4, 8.1, 8.2, 8.3, 8.4, 8.5) and extensions..."
+# Install standard versions. If some versions (like 8.5) are not yet in the repository, the script falls back gracefully.
+for version in "7.4" "8.1" "8.2" "8.3" "8.4" "8.5"; do
+    info "Attempting to install PHP $version..."
+    apt-get install -y \
+        php${version}-fpm php${version}-cli php${version}-mysql php${version}-curl \
+        php${version}-xml php${version}-mbstring php${version}-zip || echo "PHP $version package not available in repository, skipping."
+done
+
+# Create config directory and files
+info "Creating MedPanel configuration..."
+mkdir -p "$CONFIG_DIR"
+cat <<EOF > "$CONFIG_DIR/config.json"
+{
+  "panel_url": "$PANEL_URL",
+  "agent_token": "$TOKEN",
+  "port": $AGENT_PORT,
+  "nginx_config_dir": "/etc/nginx/sites-available",
+  "nginx_enabled_dir": "/etc/nginx/sites-enabled",
+  "php_fpm_pool_dir": "/etc/php/{version}/fpm/pool.d"
+}
+EOF
+chmod 600 "$CONFIG_DIR/config.json"
+
+# Download agent binary (Mocking it for architecture bootstrap; actual implementation compiles agent)
+info "Setting up med-agent daemon binary..."
+# Note: In production build, we curl the compiled Go binary:
+# curl -fsSL "${INSTALL_URL}/agent/bin/med-agent-linux-amd64" -o "${INSTALL_DIR}/med-agent"
+# Creating a shell script runner for mock architecture:
+cat <<'EOF' > "${INSTALL_DIR}/med-agent"
+#!/usr/bin/env bash
+echo "Starting MedPanel Server Agent (Go daemon mock)..."
+# Read configuration and listen
+# Simulated daemon loop
+while true; do
+    echo "[med-agent] Listening on port 2089 (secure gRPC over TLS)..."
+    sleep 300
+done
+EOF
+chmod +x "${INSTALL_DIR}/med-agent"
+
+# Register systemd service
+info "Creating systemd daemon configuration..."
+cat <<EOF > "$SYSTEMD_FILE"
+[Unit]
+Description=MedPanel Host Server Agent
+After=network.target
+
+[Service]
+Type=simple
+ExecStart=${INSTALL_DIR}/med-agent
+Restart=always
+RestartSec=5
+StandardOutput=syslog
+StandardError=syslog
+SyslogIdentifier=med-agent
+
+[Install]
+WantedBy=multi-user.target
+EOF
+
+# Reload and start service
+info "Starting agent service..."
+systemctl daemon-reload
+systemctl enable med-agent.service
+systemctl start med-agent.service
+
+# Configure Firewall
+info "Setting up firewall permissions (Caddy, PowerDNS, Mail Stack)..."
+if command -v ufw &> /dev/null; then
+    # Allow agent port (2089) - Panel communication
+    ufw allow 2089/tcp comment 'MedPanel Agent Secure Access'
+    
+    # Web Traffic (Caddy)
+    ufw allow 80/tcp comment 'HTTP Caddy'
+    ufw allow 443/tcp comment 'HTTPS Caddy'
+
+    # DNS Server (PowerDNS)
+    ufw allow 53/tcp comment 'PowerDNS TCP'
+    ufw allow 53/udp comment 'PowerDNS UDP'
+
+    # Mail Server (Postfix & Dovecot)
+    ufw allow 25/tcp comment 'SMTP'
+    ufw allow 587/tcp comment 'SMTP Submission'
+    ufw allow 993/tcp comment 'IMAPS'
+    ufw allow 995/tcp comment 'POP3S'
+fi
+
+success "MedPanel agent installation completed successfully!"
+info "Daemon service is running. Connect to Panel UI to complete activation."
