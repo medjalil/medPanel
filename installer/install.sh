@@ -28,6 +28,11 @@ INSTALL_URL="https://install.abdeljalil.tn"
 # Parse arguments / installation token
 TOKEN=""
 PANEL_URL=""
+INSTALL_DOCKER=true
+INSTALL_MAIL=true
+INSTALL_DNS=true
+PHP_VERSIONS="8.3" # Default to a single PHP version for fast setup
+
 while [[ $# -gt 0 ]]; do
     case $1 in
         --token)
@@ -36,6 +41,22 @@ while [[ $# -gt 0 ]]; do
             ;;
         --panel)
             PANEL_URL="$2"
+            shift 2
+            ;;
+        --skip-docker)
+            INSTALL_DOCKER=false
+            shift 1
+            ;;
+        --skip-mail)
+            INSTALL_MAIL=false
+            shift 1
+            ;;
+        --skip-dns)
+            INSTALL_DNS=false
+            shift 1
+            ;;
+        --php)
+            PHP_VERSIONS="$2"
             shift 2
             ;;
         *)
@@ -74,46 +95,63 @@ apt-get install -y debian-keyring debian-archive-keyring apt-transport-https
 curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/gpg.key' | gpg --dearmor -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg --yes
 curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt' | tee /etc/apt/sources.list.d/caddy-stable.list
 
+# Construct package list dynamically based on features
+PACKAGES=(
+    curl
+    wget
+    git
+    ufw
+    caddy
+    gnupg
+    ca-certificates
+    lsb-release
+)
+
+if [[ "$INSTALL_DNS" == true ]]; then
+    info "DNS Server installation is enabled (PowerDNS)."
+    PACKAGES+=(pdns-server pdns-backend-mysql)
+fi
+
+if [[ "$INSTALL_MAIL" == true ]]; then
+    info "Mail Server installation is enabled (Postfix, Dovecot, Roundcube)."
+    PACKAGES+=(
+        postfix
+        postfix-mysql
+        dovecot-core
+        dovecot-imapd
+        dovecot-pop3d
+        dovecot-mysql
+        opendkim
+        opendkim-tools
+        roundcube
+        roundcube-mysql
+    )
+fi
+
 # Install dependencies non-interactively to prevent debconf prompts
-info "Updating system packages and installing core dependencies (Caddy, PowerDNS, Mail Stack, Roundcube)..."
+info "Updating system packages and installing core dependencies..."
 apt-get update -y
-DEBIAN_FRONTEND=noninteractive apt-get install -y \
-    curl \
-    wget \
-    git \
-    ufw \
-    caddy \
-    gnupg \
-    ca-certificates \
-    lsb-release \
-    pdns-server \
-    pdns-backend-mysql \
-    postfix \
-    postfix-mysql \
-    dovecot-core \
-    dovecot-imapd \
-    dovecot-pop3d \
-    dovecot-mysql \
-    opendkim \
-    opendkim-tools \
-    roundcube \
-    roundcube-mysql
+DEBIAN_FRONTEND=noninteractive apt-get install -y "${PACKAGES[@]}"
 
-# Install Docker Engine (optional but highly recommended for container features)
-if ! command -v docker &> /dev/null; then
-    info "Installing Docker Engine..."
-    install -m 0755 -d /etc/apt/keyrings
-    curl -fsSL https://download.docker.com/linux/$OS_NAME/gpg | gpg --dearmor -o /etc/apt/keyrings/docker.gpg --yes
-    chmod a+r /etc/apt/keyrings/docker.gpg
+# Install Docker Engine (optional based on --skip-docker flag)
+if [[ "$INSTALL_DOCKER" == true ]]; then
+    if ! command -v docker &> /dev/null; then
+        info "Installing Docker Engine..."
+        install -m 0755 -d /etc/apt/keyrings
+        curl -fsSL https://download.docker.com/linux/$OS_NAME/gpg | gpg --dearmor -o /etc/apt/keyrings/docker.gpg --yes
+        chmod a+r /etc/apt/keyrings/docker.gpg
 
-    echo \
-      "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.gpg] https://download.docker.com/linux/$OS_NAME \
-      $(. /etc/os-release && echo "$VERSION_CODENAME") stable" | \
-      tee /etc/apt/sources.list.d/docker.list > /dev/null
-    
-    apt-get update -y
-    apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
-    success "Docker installed successfully."
+        echo \
+          "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.gpg] https://download.docker.com/linux/$OS_NAME \
+          $(. /etc/os-release && echo "$VERSION_CODENAME") stable" | \
+          tee /etc/apt/sources.list.d/docker.list > /dev/null
+        
+        apt-get update -y
+        apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+        success "Docker installed successfully."
+    fi
+else
+    info "Skipping Docker Engine installation."
 fi
 
 # Install PHP versions commonly used in hosting
@@ -130,9 +168,9 @@ elif [[ "$OS_NAME" == "debian" ]]; then
     apt-get update -y
 fi
 
-info "Installing PHP versions (7.4, 8.1, 8.2, 8.3, 8.4, 8.5) and extensions..."
+info "Installing PHP versions ($PHP_VERSIONS) and extensions..."
 # Install standard versions. If some versions (like 8.5) are not yet in the repository, the script falls back gracefully.
-for version in "7.4" "8.1" "8.2" "8.3" "8.4" "8.5"; do
+for version in $PHP_VERSIONS; do
     info "Attempting to install PHP $version..."
     apt-get install -y \
         php${version}-fpm php${version}-cli php${version}-mysql php${version}-curl \
