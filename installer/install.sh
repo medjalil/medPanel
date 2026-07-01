@@ -89,13 +89,38 @@ if [[ "$OS_NAME" != "ubuntu" && "$OS_NAME" != "debian" ]]; then
     exit 1
 fi
 
-# Install Caddy GPG keys and repository
-info "Configuring Caddy APT repositories..."
-apt-get install -y debian-keyring debian-archive-keyring apt-transport-https
-curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/gpg.key' | gpg --dearmor -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg --yes
-curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt' | tee /etc/apt/sources.list.d/caddy-stable.list
+# 1. ADD REPOSITORIES (Without triggering updates)
 
-# Construct package list dynamically based on features
+# Caddy
+info "Configuring Caddy APT repositories..."
+apt-get install -y debian-keyring debian-archive-keyring apt-transport-https &>/dev/null
+curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/gpg.key' | gpg --dearmor -o /usr/share/keyrings/caddy-stable-archive-keyring.gpg --yes &>/dev/null
+curl -1sLf 'https://dl.cloudsmith.io/public/caddy/stable/debian.deb.txt' | tee /etc/apt/sources.list.d/caddy-stable.list &>/dev/null
+
+# Docker Repository (If enabled)
+if [[ "$INSTALL_DOCKER" == true ]]; then
+    info "Configuring Docker APT repositories..."
+    install -m 0755 -d /etc/apt/keyrings
+    curl -fsSL https://download.docker.com/linux/$OS_NAME/gpg | gpg --dearmor -o /etc/apt/keyrings/docker.gpg --yes &>/dev/null
+    chmod a+r /etc/apt/keyrings/docker.gpg
+    echo \
+      "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.gpg] https://download.docker.com/linux/$OS_NAME \
+      $(. /etc/os-release && echo "$VERSION_CODENAME") stable" | \
+      tee /etc/apt/sources.list.d/docker.list > /dev/null
+fi
+
+# PHP Repository
+info "Configuring PHP repositories..."
+if [[ "$OS_NAME" == "ubuntu" ]]; then
+    apt-get install -y software-properties-common &>/dev/null
+    # Pass -n / --no-update to prevent automatic apt-get update trigger
+    add-apt-repository -y -n ppa:ondrej/php
+elif [[ "$OS_NAME" == "debian" ]]; then
+    curl -sSLo /usr/share/keyrings/deb.sury.org-php.gpg https://packages.sury.org/php/apt.gpg
+    echo "deb [signed-by=/usr/share/keyrings/deb.sury.org-php.gpg] https://packages.sury.org/php/ $(lsb_release -sc) main" > /etc/apt/sources.list.d/php.list
+fi
+
+# 2. BUILD UMBRELLA PACKAGE LIST
 PACKAGES=(
     curl
     wget
@@ -108,12 +133,10 @@ PACKAGES=(
 )
 
 if [[ "$INSTALL_DNS" == true ]]; then
-    info "DNS Server installation is enabled (PowerDNS)."
     PACKAGES+=(pdns-server pdns-backend-mysql)
 fi
 
 if [[ "$INSTALL_MAIL" == true ]]; then
-    info "Mail Server installation is enabled (Postfix, Dovecot, Roundcube)."
     PACKAGES+=(
         postfix
         postfix-mysql
@@ -128,53 +151,47 @@ if [[ "$INSTALL_MAIL" == true ]]; then
     )
 fi
 
-# Install dependencies non-interactively to prevent debconf prompts
-info "Updating system packages and installing core dependencies..."
+if [[ "$INSTALL_DOCKER" == true ]]; then
+    PACKAGES+=(docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin)
+fi
+
+# Divide PHP versions into stable and experimental (8.5)
+STABLE_PHP=()
+EXPERIMENTAL_PHP=()
+for version in $PHP_VERSIONS; do
+    if [[ "$version" == "8.5" ]]; then
+        EXPERIMENTAL_PHP+=("8.5")
+    else
+        STABLE_PHP+=("$version")
+    fi
+done
+
+# Add stable PHP versions to the unified install list
+for version in "${STABLE_PHP[@]}"; do
+    PACKAGES+=(
+        php${version}-fpm
+        php${version}-cli
+        php${version}-mysql
+        php${version}-curl
+        php${version}-xml
+        php${version}-mbstring
+        php${version}-zip
+    )
+done
+
+# 3. RUN ONE-TIME SYNC AND UNIFIED INSTALLATION
+info "Performing a single unified package list synchronization (apt-get update)..."
 apt-get update -y
+
+info "Installing all packages in a single transaction (This speeds up install significantly)..."
 DEBIAN_FRONTEND=noninteractive apt-get install -y "${PACKAGES[@]}"
 
-# Install Docker Engine (optional based on --skip-docker flag)
-if [[ "$INSTALL_DOCKER" == true ]]; then
-    if ! command -v docker &> /dev/null; then
-        info "Installing Docker Engine..."
-        install -m 0755 -d /etc/apt/keyrings
-        curl -fsSL https://download.docker.com/linux/$OS_NAME/gpg | gpg --dearmor -o /etc/apt/keyrings/docker.gpg --yes
-        chmod a+r /etc/apt/keyrings/docker.gpg
-
-        echo \
-          "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.gpg] https://download.docker.com/linux/$OS_NAME \
-          $(. /etc/os-release && echo "$VERSION_CODENAME") stable" | \
-          tee /etc/apt/sources.list.d/docker.list > /dev/null
-        
-        apt-get update -y
-        apt-get install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
-        success "Docker installed successfully."
-    fi
-else
-    info "Skipping Docker Engine installation."
-fi
-
-# Install PHP versions commonly used in hosting
-info "Setting up PHP repositories..."
-if [[ "$OS_NAME" == "ubuntu" ]]; then
-    # Add Ondrej PHP repository
-    apt-get install -y software-properties-common
-    add-apt-repository -y ppa:ondrej/php
-    apt-get update -y
-elif [[ "$OS_NAME" == "debian" ]]; then
-    # Add Sury PHP debian repository
-    curl -sSLo /usr/share/keyrings/deb.sury.org-php.gpg https://packages.sury.org/php/apt.gpg
-    echo "deb [signed-by=/usr/share/keyrings/deb.sury.org-php.gpg] https://packages.sury.org/php/ $(lsb_release -sc) main" > /etc/apt/sources.list.d/php.list
-    apt-get update -y
-fi
-
-info "Installing PHP versions ($PHP_VERSIONS) and extensions..."
-# Install standard versions. If some versions (like 8.5) are not yet in the repository, the script falls back gracefully.
-for version in $PHP_VERSIONS; do
-    info "Attempting to install PHP $version..."
-    apt-get install -y \
+# 4. INSTALL EXPERIMENTAL/POTENTIALLY UNRELEASED PHP (With graceful error ignoring)
+for version in "${EXPERIMENTAL_PHP[@]}"; do
+    info "Attempting to install experimental PHP $version..."
+    DEBIAN_FRONTEND=noninteractive apt-get install -y \
         php${version}-fpm php${version}-cli php${version}-mysql php${version}-curl \
-        php${version}-xml php${version}-mbstring php${version}-zip || echo "PHP $version package not available in repository, skipping."
+        php${version}-xml php${version}-mbstring php${version}-zip || echo "Warning: PHP $version is not yet present in repository, skipping."
 done
 
 # Create config directory and files
